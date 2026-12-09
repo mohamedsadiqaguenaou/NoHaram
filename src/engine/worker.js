@@ -3,7 +3,7 @@
 // Multi-threaded WASM needs SharedArrayBuffer (cross-origin isolation, set in the Chrome
 // manifest); without it, e.g. in Firefox, each worker is single-threaded.
 import * as ort from 'onnxruntime-web/wasm';
-import { Pipeline } from './pipeline.js';
+import { serve } from './serve.js';
 
 // The pool chooses the thread count (?threads=N). Threads need SharedArrayBuffer, i.e. a
 // cross-origin isolated context; otherwise single-threaded.
@@ -18,26 +18,4 @@ ort.env.wasm.wasmPaths = {
   ...(ort.env.wasm.numThreads > 1 && { mjs: new URL('./ort-wasm-simd-threaded.mjs', self.location.href).href }),
 };
 
-const ready = Pipeline.create(ort, (file) => new URL(`./models/${file}`, self.location.href).href);
-
-ready.then(
-  () => self.postMessage({ type: 'ready', threads: ort.env.wasm.numThreads }),
-  (err) => self.postMessage({ type: 'ready', error: String(err?.message || err) }),
-);
-
-// phase "stage1" (fast check), "stage2" (accurate check) or absent (whole cascade).
-self.onmessage = async (event) => {
-  const { id, phase, bitmap, opts = {}, s1, region } = event.data;
-  try {
-    const pipeline = await ready;
-    let result;
-    if (phase === 'stage1') result = await pipeline.runStage1(bitmap, opts);
-    else if (phase === 'stage2') result = await pipeline.runStage2(bitmap, s1, region, opts);
-    else result = await pipeline.analyze(bitmap, opts);
-    self.postMessage({ type: 'result', id, result });
-  } catch (err) {
-    self.postMessage({ type: 'result', id, error: String(err?.message || err) });
-  } finally {
-    bitmap?.close?.(); // free decoded pixels immediately (matters on low-memory phones)
-  }
-};
+serve(ort, { info: { ep: 'wasm', threads: ort.env.wasm.numThreads } });

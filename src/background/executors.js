@@ -7,6 +7,7 @@ import { Pipeline } from '../engine/pipeline.js';
 import { loadBitmap, SkipImage } from '../engine/image-loader.js';
 import { newTimings, recordTimings, summarizeTimings, WorkerPool } from '../engine/pool.js';
 import { api } from '../shared/browser.js';
+import { loadSettings, onSettingsChanged } from '../shared/settings.js';
 
 const IS_SERVICE_WORKER = typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWorkerGlobalScope;
 
@@ -40,27 +41,39 @@ class PoolExecutor {
 class OffscreenExecutor {
   constructor() {
     this.kind = 'offscreen-pool';
-    this.creating = null;
+    // The engine setting (auto / gpu / cpu) is passed to the document in its URL; a change
+    // reopens the document with the new choice.
+    this.engine = loadSettings().then((s) => s.engine);
+    onSettingsChanged((s) => {
+      this.engine = Promise.resolve(s.engine);
+      this.ensureDocument().catch(() => {});
+    });
+    this.sync = Promise.resolve();
   }
 
-  async ensureDocument() {
+  /**
+   * Makes sure the document is open with the current engine setting. Calls run one after the
+   * other, each reading the setting when its turn comes, so concurrent callers (scans, popup
+   * polls, a setting change) can never reopen it with an outdated setting.
+   */
+  ensureDocument() {
+    const run = this.sync.then(() => this.openDocument());
+    this.sync = run.catch(() => {});
+    return run;
+  }
+
+  async openDocument() {
+    const url = `offscreen.html?engine=${await this.engine}`;
     if (api.runtime.getContexts) {
-      const contexts = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
-      if (contexts.length) return;
+      const [doc] = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+      if (doc?.documentUrl?.endsWith(url)) return;
+      if (doc) await api.offscreen.closeDocument().catch(() => {}); // opened with another engine setting
     }
-    this.creating ??= api.offscreen
-      .createDocument({
-        url: 'offscreen.html',
-        reasons: ['WORKERS'],
-        justification: 'Runs the on-device image classification models in web workers.',
-      })
+    await api.offscreen
+      .createDocument({ url, reasons: ['WORKERS'], justification: 'Runs the on-device image classification models in web workers.' })
       .catch((err) => {
         if (!/single offscreen/i.test(String(err?.message))) throw err;
-      })
-      .finally(() => {
-        this.creating = null;
       });
-    await this.creating;
   }
 
   async send(message) {
@@ -69,8 +82,9 @@ class OffscreenExecutor {
       try {
         return await api.runtime.sendMessage({ target: 'nh-offscreen', ...message });
       } catch (err) {
-        // The document may still be loading its script; retry briefly.
-        if (attempt >= 5 || !/receiving end|establish connection/i.test(String(err?.message))) throw err;
+        // The document may still be loading its script, or was just reopened with another engine
+        // setting (its pending answers are lost): retry briefly.
+        if (attempt >= 5 || !/receiving end|establish connection|port closed/i.test(String(err?.message))) throw err;
         await new Promise((r) => setTimeout(r, 100 * (attempt + 1)));
       }
     }

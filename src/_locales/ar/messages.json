@@ -32,6 +32,13 @@
   "blurWhileScanning": {"message": "احجب الصور حتى يتم فحصها"},
   "blurUnknown": {"message": "احجب الأشخاص غير واضحي الجنس"},
   "failClosed": {"message": "أبقِ الصور محجوبة إذا تعذّر فحصها"},
+  "engine": {"message": "تشغيل الفحص على"},
+  "engineAuto": {"message": "تلقائي"},
+  "engineOnGpu": {"message": "يعمل الآن على بطاقة الرسوميات (GPU)"},
+  "engineOnCpu": {"message": "يعمل الآن على المعالج (CPU)"},
+  "engineNoGpu": {"message": "لا توجد بطاقة رسوميات صالحة: يعمل على المعالج"},
+  "engineFailed": {"message": "تعذّر تشغيل الفاحص"},
+  "engineStarting": {"message": "جارٍ التشغيل…"},
   "language": {"message": "اللغة"},
   "menuReveal": {"message": "NoHaram: أظهر هذه الصورة"},
   "menuBlur": {"message": "NoHaram: احجب هذه الصورة"}

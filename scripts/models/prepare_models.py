@@ -10,8 +10,12 @@ No training happens here: every model is used exactly as published, only convert
 
 Every exported graph takes raw canvas pixels: uint8 [1, H, W, 4] (RGBA from getImageData).
 
-    pip install torch transformers timm onnx onnxruntime onnxsim
-    python scripts/models/prepare_models.py [--cache DIR]
+    pip install torch transformers timm onnx onnxruntime onnxsim [onnxconverter-common]
+    python scripts/models/prepare_models.py [--cache DIR] [--out DIR] [--fp16]
+
+--fp16 also writes float16 copies (*.fp16.onnx) of the large models (TinyCLIP, NSFW: config.json
+`gpuFile`) for WebGPU, where they run much faster than the INT8 ones (needs onnxconverter-common).
+Inputs stay uint8 and outputs float32. YuNet and the gender net are too small to gain from the GPU.
 """
 import argparse
 import os
@@ -87,10 +91,38 @@ def make_dynamic(model):
     return model
 
 
+def fp16_name(name):
+    return name.replace(".int8.onnx", ".onnx").replace(".onnx", ".fp16.onnx")
+
+
+def to_fp16(src, dst, keep_fp32=()):
+    """Float16 copy of a float32 graph; the uint8 input and float32 outputs are kept."""
+    from onnxconverter_common import float16
+
+    m = onnx.load(src)
+    # The converter leaves Cast(to=float) nodes alone. Every graph here has exactly one: the uint8
+    # pixels -> float cast (right after the input, or after an RGBA->RGB Slice/Transpose), whose
+    # consumers become float16. Make it cast straight to float16.
+    pixel_casts = {n.output[0] for n in m.graph.node
+                   if n.op_type == "Cast" and any(x.name == "to" and x.i == TensorProto.FLOAT for x in n.attribute)}
+    assert len(pixel_casts) == 1, f"{src}: expected one uint8 -> float Cast, found {len(pixel_casts)}"
+    m = float16.convert_float_to_float16(m, keep_io_types=True, node_block_list=list(keep_fp32))
+    for n in m.graph.node:
+        if n.op_type == "Cast" and n.output[0] in pixel_casts:
+            next(x for x in n.attribute if x.name == "to").i = TensorProto.FLOAT16
+    del m.graph.value_info[:]  # stale float32 type annotations
+    onnx.checker.check_model(m)
+    onnx.save(m, dst)
+
+
 def main():
+    global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", default=os.path.join(ROOT, ".model-cache"), help="where downloads are kept")
+    ap.add_argument("--out", default=OUT, help="where the extension's model files are written")
+    ap.add_argument("--fp16", action="store_true", help="also write float16 copies for WebGPU")
     a = ap.parse_args()
+    OUT = os.path.abspath(a.out)
     os.makedirs(OUT, exist_ok=True)
 
     from onnxruntime.quantization import QuantType, quantize_dynamic
@@ -117,6 +149,8 @@ def main():
                 and any(x in inits and (x.startswith("text_") or x.startswith("groups_")) for x in n.input)]
         quantize_dynamic(sim_path, os.path.join(OUT, out_name), weight_type=QuantType.QUInt8,
                          op_types_to_quantize=["MatMul", "Gemm"], nodes_to_exclude=head)
+        if a.fp16:
+            to_fp16(sim_path, os.path.join(OUT, fp16_name(out_name)), keep_fp32=head)
 
     # 2) YuNet: dynamic H/W + RGBA uint8 input (model wants BGR 0..255)
     yunet = onnx.load(fetch(YUNET_URL, os.path.join(a.cache, "face_detection_yunet_2023mar.onnx")))
@@ -143,8 +177,13 @@ def main():
 
     # 4) Marqo NSFW detector -> ONNX with RGBA input, kept in full precision
     subprocess.check_call([sys.executable, os.path.join(HERE, "export_nsfw.py"), os.path.join(OUT, NSFW_OUT)])
+    if a.fp16:
+        to_fp16(os.path.join(OUT, NSFW_OUT), os.path.join(OUT, fp16_name(NSFW_OUT)))
 
-    for f in (*CLIP_MODELS, YUNET_OUT, GENDER_OUT, NSFW_OUT):
+    outputs = [*CLIP_MODELS, YUNET_OUT, GENDER_OUT, NSFW_OUT]
+    if a.fp16:
+        outputs += [fp16_name(f) for f in (*CLIP_MODELS, NSFW_OUT)]
+    for f in outputs:
         p = os.path.join(OUT, f)
         print(f"{f:40s} {os.path.getsize(p) / 1e6:6.2f} MB")
 
