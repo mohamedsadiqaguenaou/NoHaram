@@ -61,6 +61,10 @@ function manifest(target) {
     m.background = { service_worker: 'background.js', type: 'module' };
     m.permissions.push('offscreen');
     m.minimum_chrome_version = '116';
+    // Cross-origin isolation gives extension pages and their workers SharedArrayBuffer, which
+    // multi-threaded WASM inference needs.
+    m.cross_origin_embedder_policy = { value: 'require-corp' };
+    m.cross_origin_opener_policy = { value: 'same-origin' };
   } else if (target === 'firefox') {
     m.background = { scripts: ['background.js'], type: 'module' };
     m.browser_specific_settings = {
@@ -100,6 +104,8 @@ function copyStatic(target, out) {
   copyDir(path.join(SRC, 'models'), path.join(out, 'models'), (name) => name.endsWith('.onnx'));
   if (!fs.existsSync(ORT_WASM)) throw new Error('onnxruntime-web is not installed: run `npm install`');
   fs.copyFileSync(ORT_WASM, path.join(out, 'ort-wasm-simd-threaded.wasm'));
+  // ORT's own loader: multi-threaded inference starts its helper threads from this file.
+  fs.copyFileSync(ORT_WASM.replace(/\.wasm$/, '.mjs'), path.join(out, 'ort-wasm-simd-threaded.mjs'));
   // The bundled models and runtime come with their own licences: ship them with the extension.
   for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(ROOT, f), path.join(out, f));
   copyDir(path.join(ROOT, 'licenses'), path.join(out, 'licenses'));

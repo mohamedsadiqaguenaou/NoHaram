@@ -1,20 +1,27 @@
-// Dedicated inference worker. One single-threaded ONNX Runtime (WASM SIMD) instance per worker:
-// multi-threaded WASM needs SharedArrayBuffer/cross-origin isolation, which extension contexts
-// and mobile browsers often lack, and on big.LITTLE phones extra threads land on slow cores.
-// Parallelism comes from running 1-3 of these workers side by side instead.
+// Dedicated inference worker: one ONNX Runtime (WASM SIMD) instance. The pool runs 1-3 of these
+// side by side and splits the CPU's threads between them (see threadsPerWorker in pool.js).
+// Multi-threaded WASM needs SharedArrayBuffer (cross-origin isolation, set in the Chrome
+// manifest); without it, e.g. in Firefox, each worker is single-threaded.
 import * as ort from 'onnxruntime-web/wasm';
 import { Pipeline } from './pipeline.js';
 
-ort.env.wasm.numThreads = 1;
+// The pool chooses the thread count (?threads=N). Threads need SharedArrayBuffer, i.e. a
+// cross-origin isolated context; otherwise single-threaded.
+const requested = Number(new URL(self.location.href).searchParams.get('threads')) || 1;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? requested : 1;
 ort.env.wasm.proxy = false;
 ort.env.logLevel = 'error';
-// Object form (not a string prefix) so ORT uses its bundled loader instead of a dynamic import.
-ort.env.wasm.wasmPaths = { wasm: new URL('./ort-wasm-simd-threaded.wasm', self.location.href).href };
+// With threads, ORT must load its own loader (.mjs): it starts the helper threads from that file,
+// not from this bundle. Single-threaded, the loader bundled into this file is used.
+ort.env.wasm.wasmPaths = {
+  wasm: new URL('./ort-wasm-simd-threaded.wasm', self.location.href).href,
+  ...(ort.env.wasm.numThreads > 1 && { mjs: new URL('./ort-wasm-simd-threaded.mjs', self.location.href).href }),
+};
 
 const ready = Pipeline.create(ort, (file) => new URL(`./models/${file}`, self.location.href).href);
 
 ready.then(
-  () => self.postMessage({ type: 'ready' }),
+  () => self.postMessage({ type: 'ready', threads: ort.env.wasm.numThreads }),
   (err) => self.postMessage({ type: 'ready', error: String(err?.message || err) }),
 );
 
