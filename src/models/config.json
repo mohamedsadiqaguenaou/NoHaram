@@ -3,10 +3,12 @@
   "models": {
     "stage1": {
       "file": "tinyclip-8m-stage1.int8.onnx",
+      "gpuFile": "tinyclip-8m-stage1.fp16.onnx",
       "size": 160
     },
     "stage2": {
       "file": "tinyclip-39m-stage2.int8.onnx",
+      "gpuFile": "tinyclip-39m-stage2.fp16.onnx",
       "size": 192,
       "faceSize": 112,
       "faceContext": 2.2
@@ -26,6 +28,7 @@
     },
     "nsfw": {
       "file": "marqo-nsfw-384.onnx",
+      "gpuFile": "marqo-nsfw-384.fp16.onnx",
       "size": 384,
       "threshold": 0.5
     }

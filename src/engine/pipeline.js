@@ -30,22 +30,27 @@ const logit = (p) => {
 
 export class Pipeline {
   /**
-   * @param ort       onnxruntime-web module (wasm build)
+   * @param ort       onnxruntime-web module (wasm build, or webgpu build when gpu is set)
    * @param modelUrl  (fileName) => URL of a file in /models
+   * @param gpu       run the models that have a `gpuFile` (float16) on WebGPU; the others,
+   *                  too small to gain from the GPU, stay on WASM
    */
-  static async create(ort, modelUrl) {
+  static async create(ort, modelUrl, { gpu = false } = {}) {
     const m = CONFIG.models;
-    const load = async (file) => {
-      const res = await fetch(modelUrl(file));
-      if (!res.ok) throw new Error(`model ${file}: HTTP ${res.status}`);
-      return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), SESSION_OPTIONS);
+    const load = async ({ file, gpuFile }) => {
+      const onGpu = gpu && !!gpuFile;
+      const name = onGpu ? gpuFile : file;
+      const res = await fetch(modelUrl(name));
+      if (!res.ok) throw new Error(`model ${name}: HTTP ${res.status}`);
+      const options = onGpu ? { ...SESSION_OPTIONS, executionProviders: ['webgpu'] } : SESSION_OPTIONS;
+      return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), options);
     };
     // Sequential creation keeps peak memory low on phones.
-    const stage1 = await load(m.stage1.file);
-    const stage2 = await load(m.stage2.file);
-    const faces = await load(m.faces.file);
-    const gender = await load(m.gender.file);
-    const nsfw = await load(m.nsfw.file);
+    const stage1 = await load(m.stage1);
+    const stage2 = await load(m.stage2);
+    const faces = await load(m.faces);
+    const gender = await load(m.gender);
+    const nsfw = await load(m.nsfw);
     return new Pipeline(ort, stage1, stage2, faces, gender, nsfw);
   }
 

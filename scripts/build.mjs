@@ -61,6 +61,10 @@ function manifest(target) {
     m.background = { service_worker: 'background.js', type: 'module' };
     m.permissions.push('offscreen');
     m.minimum_chrome_version = '116';
+    // Cross-origin isolation gives extension pages and their workers SharedArrayBuffer, which
+    // multi-threaded WASM inference needs.
+    m.cross_origin_embedder_policy = { value: 'require-corp' };
+    m.cross_origin_opener_policy = { value: 'same-origin' };
   } else if (target === 'firefox') {
     m.background = { scripts: ['background.js'], type: 'module' };
     m.browser_specific_settings = {
@@ -78,7 +82,10 @@ function entryPoints(target) {
     { in: path.join(SRC, 'engine', 'worker.js'), out: 'engine-worker', format: 'esm' },
     { in: path.join(SRC, 'popup', 'popup.js'), out: 'popup', format: 'esm' },
   ];
-  if (TARGETS[target].offscreen) e.push({ in: path.join(SRC, 'offscreen', 'offscreen.js'), out: 'offscreen', format: 'esm' });
+  if (TARGETS[target].offscreen) {
+    e.push({ in: path.join(SRC, 'offscreen', 'offscreen.js'), out: 'offscreen', format: 'esm' });
+    e.push({ in: path.join(SRC, 'engine', 'worker-gpu.js'), out: 'engine-gpu-worker', format: 'esm' });
+  }
   return e;
 }
 
@@ -97,9 +104,14 @@ function copyStatic(target, out) {
   if (TARGETS[target].offscreen) fs.copyFileSync(path.join(SRC, 'offscreen', 'offscreen.html'), path.join(out, 'offscreen.html'));
   copyDir(path.join(SRC, 'icons'), path.join(out, 'icons'));
   copyDir(path.join(SRC, '_locales'), path.join(out, '_locales'));
-  copyDir(path.join(SRC, 'models'), path.join(out, 'models'), (name) => name.endsWith('.onnx'));
+  // The float16 copies only run on WebGPU, which only Chrome's offscreen GPU worker uses.
+  copyDir(path.join(SRC, 'models'), path.join(out, 'models'), (name) => name.endsWith('.onnx') && (TARGETS[target].offscreen || !name.endsWith('.fp16.onnx')));
   if (!fs.existsSync(ORT_WASM)) throw new Error('onnxruntime-web is not installed: run `npm install`');
   fs.copyFileSync(ORT_WASM, path.join(out, 'ort-wasm-simd-threaded.wasm'));
+  // ORT's own loader: multi-threaded inference starts its helper threads from this file.
+  fs.copyFileSync(ORT_WASM.replace(/\.wasm$/, '.mjs'), path.join(out, 'ort-wasm-simd-threaded.mjs'));
+  // WebGPU runtime (Chrome's offscreen GPU worker).
+  if (TARGETS[target].offscreen) fs.copyFileSync(ORT_WASM.replace(/\.wasm$/, '.asyncify.wasm'), path.join(out, 'ort-wasm-simd-threaded.asyncify.wasm'));
   // The bundled models and runtime come with their own licences: ship them with the extension.
   for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(ROOT, f), path.join(out, f));
   copyDir(path.join(ROOT, 'licenses'), path.join(out, 'licenses'));

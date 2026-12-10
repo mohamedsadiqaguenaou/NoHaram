@@ -32,6 +32,13 @@
   "blurWhileScanning": {"message": "Blur images until they are scanned"},
   "blurUnknown": {"message": "Blur people whose gender is unclear"},
   "failClosed": {"message": "Keep images blurred if they cannot be scanned"},
+  "engine": {"message": "Run the scan on"},
+  "engineAuto": {"message": "Auto"},
+  "engineOnGpu": {"message": "Now using the graphics card (GPU)"},
+  "engineOnCpu": {"message": "Now using the processor (CPU)"},
+  "engineNoGpu": {"message": "No usable GPU found: using the CPU"},
+  "engineFailed": {"message": "The scanner could not start"},
+  "engineStarting": {"message": "Starting…"},
   "language": {"message": "Language"},
   "menuReveal": {"message": "NoHaram: show this image"},
   "menuBlur": {"message": "NoHaram: blur this image"}

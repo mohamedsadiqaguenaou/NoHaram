@@ -28,12 +28,15 @@ export const DEFAULT_SETTINGS = Object.freeze({
   disabledSites: [],
   /** Interface language: 'auto' (browser language), 'en' or 'ar'. */
   language: 'auto',
+  /** Where the models run (Chrome): 'auto' (the GPU if there is a real one, else the CPU), 'gpu' or 'cpu'. */
+  engine: 'auto',
 });
 
 export function normalizeSettings(raw) {
   const s = { ...DEFAULT_SETTINGS, ...(raw || {}) };
   if (!['relaxed', 'balanced', 'strict'].includes(s.sensitivity)) s.sensitivity = DEFAULT_SETTINGS.sensitivity;
   if (!['auto', 'en', 'ar'].includes(s.language)) s.language = DEFAULT_SETTINGS.language;
+  if (!['auto', 'gpu', 'cpu'].includes(s.engine)) s.engine = DEFAULT_SETTINGS.engine;
   s.blurAmount = clampNumber(s.blurAmount, 4, 60, DEFAULT_SETTINGS.blurAmount);
   s.minSize = clampNumber(s.minSize, 16, 256, DEFAULT_SETTINGS.minSize);
   if (!Array.isArray(s.disabledSites)) s.disabledSites = [];
