@@ -40,6 +40,7 @@ class EngineWorker {
           if (data.error) reject(new Error(data.error));
           else {
             this.isReady = true;
+            this.threads = data.threads ?? 1;
             this.crashes = 0;
             this.onReady?.(this);
             resolve();
@@ -82,17 +83,30 @@ class EngineWorker {
   }
 }
 
+/**
+ * Threads per worker: all logical processors but one (left for the page and the browser),
+ * shared between the workers. More threads need cross-origin isolation (SharedArrayBuffer).
+ */
+export function threadsPerWorker(poolSize) {
+  // On big.LITTLE phones extra threads land on slow cores.
+  if (!self.crossOriginIsolated || IS_MOBILE) return 1;
+  const cores = navigator.hardwareConcurrency || 2;
+  return Math.max(1, Math.floor((cores - 1) / poolSize));
+}
+
 export class WorkerPool {
   constructor({ size = defaultPoolSize(), workerUrl }) {
     this.size = size;
-    this.workerUrl = workerUrl;
+    const url = new URL(workerUrl);
+    url.searchParams.set('threads', String(threadsPerWorker(size)));
+    this.workerUrl = url.href;
     this.waiters = [[], []]; // per priority
     this.fetching = 0;
     this.fetchWaiters = [];
     this.stats = newTimings();
     // Start one worker first: compiling the runtime and loading ~75 MB of models in several
     // workers at once would delay the first answer. The rest start once the first is ready.
-    this.workers = [new EngineWorker(workerUrl, () => this.onWorkerReady())];
+    this.workers = [new EngineWorker(this.workerUrl, () => this.onWorkerReady())];
   }
 
   onWorkerReady() {
@@ -203,7 +217,7 @@ export class WorkerPool {
   }
 
   status() {
-    return { workers: this.workers.length, ...summarizeTimings(this.stats) };
+    return { workers: this.workers.length, threadsPerWorker: this.workers[0]?.threads ?? null, ...summarizeTimings(this.stats) };
   }
 }
 
