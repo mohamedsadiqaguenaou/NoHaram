@@ -61,6 +61,10 @@
 
 Install directly from the [Chrome Web Store](https://chromewebstore.google.com/detail/fonnoaecgfllafiododkambalkjafpje) (works in Chrome, Edge, Brave and other Chromium browsers).
 
+### Opera
+
+Install it from the Chrome Web Store as above. Opera blocks every extension on search-engine result pages (Google, Bing, …) by default, so NoHaram cannot scan Google Images there and its popup shows *Not a website*. To allow it: open `opera://extensions`, click **Details** on NoHaram, turn on **Allow access to search page results**, then reload the page.
+
 ### Firefox
 
 1. Go to [Releases](https://github.com/mohamedsadiqaguenaou/NoHaram/releases) and download **`noharam-firefox-<version>.zip`** from the latest release's **Assets**.
@@ -146,7 +150,8 @@ flowchart LR
 - **Zero-shot.** The models are [CLIP](https://arxiv.org/abs/2103.00020)-style image-text models: they compare a picture with plain sentences such as *"a photo of a woman"*, *"a photo of a man"* or *"a logo"*. The sentences are in [`scripts/models/prompts-stage2.json`](scripts/models/prompts-stage2.json). Nothing was trained for this extension.
 - **The page stays smooth:**
   - The page itself only tracks which images exist and applies the blur.
-  - Downloading, decoding and model inference all happen in the extension's own background workers, on WebAssembly (ONNX Runtime Web, SIMD, 1 thread per worker).
+  - Downloading, decoding and model inference all happen in the extension's own background workers, with ONNX Runtime Web.
+  - **CPU or GPU:** with a graphics card that supports WebGPU (Chrome, Edge, Opera), one worker runs the large models on the GPU from 16-bit copies. Otherwise the workers run on the CPU (WebAssembly, SIMD), sharing all processor threads but one. Choose *Auto*, *GPU* or *CPU* in the popup's settings; Firefox always uses the CPU.
   - Images on screen are checked first, then the next 300 px.
   - While a finger is scrolling, only one image is checked at a time.
 - **Fail-safe:** an image that can't be downloaded or checked stays blurred, unless you switch that setting off.
@@ -163,7 +168,7 @@ All models are existing, published models, converted to run in the browser. NoHa
 | Face gender (second opinion) | [age-gender-recognition-retail-0013](https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/intel/age-gender-recognition-retail-0013), Intel | 1.4 MB | Apache-2.0 |
 | Nudity / explicit images | [nsfw-image-detection-384](https://huggingface.co/Marqo/nsfw-image-detection-384), Marqo (ViT-Tiny, full precision) | 22.5 MB | Apache-2.0 |
 
-The built model files are committed in `src/models/`, so building the extension doesn't need Python. To rebuild them from the original downloads, run `npm run models:prepare`. That needs Python with `torch`, `transformers`, `timm`, `onnx`, `onnxruntime` and `onnxsim`. Changes and license texts are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The built model files are committed in `src/models/`, so building the extension doesn't need Python. To rebuild them from the original downloads, run `npm run models:prepare`. That needs Python with `torch`, `transformers` (4.x), `timm`, `onnx`, `onnxruntime` and `onnxsim`. The 16-bit copies used on the GPU (`*.fp16.onnx`, Chrome only) come from `npm run models:prepare -- --fp16`, which also needs `onnxconverter-common`. Changes and license texts are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Accuracy
 
@@ -203,7 +208,8 @@ Measured on an Intel i7-9750H laptop in Chrome, on the CPU:
 
 - **Firefox** is about 1.3× slower.
 - **While images wait**, they stay blurred, so a page full of photos of people takes a few seconds to settle.
-- **Memory:** each engine worker uses about 160 MB. NoHaram runs 1 worker on phones, 2 on most desktops, and 3 on machines with 8+ cores and 8 GB+ of memory.
+- **With a GPU** (WebGPU, Chrome): a page of 71 photos of people was scanned 2.4× faster than on the CPU, and each image's models ran about 7× faster (i5-12400F + RTX 5070: 54 ms instead of 405 ms). Measure your own machine with `npm run bench`.
+- **Memory:** each CPU engine worker uses about 160 MB. NoHaram runs 1 worker on phones, 2 on most desktops, and 3 on machines with 8+ cores and 8 GB+ of memory. The GPU engine uses one worker instead, plus about 190 MB more in Chrome's GPU process and about 185 MB of graphics memory.
 
 ## Limitations
 
