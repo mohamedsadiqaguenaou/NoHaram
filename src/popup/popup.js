@@ -83,7 +83,12 @@ function render() {
   setChecked($('blurWhileScanning'), settings.blurWhileScanning);
   setChecked($('blurUnknown'), settings.blurUnknown);
   setChecked($('failClosed'), settings.failClosed);
+  setChecked($('videoLookahead'), settings.videoLookahead);
   for (const b of $('langSwitcher').querySelectorAll('button')) b.classList.toggle('active', b.dataset.lang === lang);
+  for (const b of $('engineSwitcher').querySelectorAll('button')) {
+    b.classList.toggle('active', b.dataset.engine === settings.engine);
+    b.setAttribute('aria-pressed', String(b.dataset.engine === settings.engine));
+  }
 }
 
 function renderCounts(blurred, scanned) {
@@ -123,6 +128,7 @@ function bind() {
   toggleSetting('blurWhileScanning');
   toggleSetting('blurUnknown');
   toggleSetting('failClosed');
+  toggleSetting('videoLookahead');
 
   for (const b of $('sensitivity').querySelectorAll('[data-value]')) {
     b.addEventListener('click', () => update({ sensitivity: b.dataset.value }));
@@ -138,6 +144,10 @@ function bind() {
     }
     update({ disabledSites: [...sites] });
   });
+
+  for (const b of $('engineSwitcher').querySelectorAll('button')) {
+    b.addEventListener('click', () => update({ engine: b.dataset.engine }));
+  }
 
   for (const b of $('langSwitcher').querySelectorAll('button')) {
     b.addEventListener('click', async () => {
@@ -174,6 +184,16 @@ async function refreshStatus() {
   }
   if (!status) return;
   renderCounts(status.tab?.blurred ?? 0, status.tab?.scanned ?? 0);
+  renderEngine(status.engine);
+}
+
+/** The CPU / GPU choice exists where the engine can use the GPU (Chrome's offscreen engine). */
+function renderEngine(engine) {
+  $('engineRow').hidden = engine?.host !== 'offscreen-pool';
+  // engine.gpu: 'off' (CPU chosen), 'loading', 'on', 'unavailable' (no usable GPU: the CPU is used)
+  const keys = { on: 'engineOnGpu', off: 'engineOnCpu', unavailable: 'engineNoGpu', loading: 'engineStarting' };
+  const key = engine?.failed ? 'engineFailed' : engine?.layout ? (keys[engine.gpu] ?? 'engineOnCpu') : 'engineStarting';
+  $('engineNow').textContent = t(key);
 }
 
 async function checkPermission() {

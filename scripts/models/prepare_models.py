@@ -7,11 +7,16 @@ No training happens here: every model is used exactly as published, only convert
   * YuNet face detector 2023mar (OpenCV Zoo, MIT)          -> face boxes
   * age-gender-recognition-retail-0013 (Intel OMZ, Apache-2) -> face-crop gender (2nd opinion)
   * nsfw-image-detection-384 (Marqo, Apache-2, ViT-Tiny)   -> nudity / explicit images (full precision)
+  * YOLOX-Tiny (Megvii, Apache-2, COCO)                    -> person boxes in video frames (bodies)
 
 Every exported graph takes raw canvas pixels: uint8 [1, H, W, 4] (RGBA from getImageData).
 
-    pip install torch transformers timm onnx onnxruntime onnxsim
-    python scripts/models/prepare_models.py [--cache DIR]
+    pip install torch transformers timm onnx onnxruntime onnxsim [onnxconverter-common]
+    python scripts/models/prepare_models.py [--cache DIR] [--out DIR] [--fp16]
+
+--fp16 also writes float16 copies (*.fp16.onnx) of the large models (TinyCLIP, NSFW: config.json
+`gpuFile`) for WebGPU, where they run much faster than the INT8 ones (needs onnxconverter-common).
+Inputs stay uint8 and outputs float32. YuNet and the gender net are too small to gain from the GPU.
 """
 import argparse
 import os
@@ -41,6 +46,8 @@ OMZ = ("https://storage.openvinotoolkit.org/repositories/open_model_zoo/2022.1/m
 YUNET_OUT = "yunet-2023mar.onnx"
 NSFW_OUT = "marqo-nsfw-384.onnx"
 GENDER_OUT = "openvino-agr0013-gender.int8.onnx"
+YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx"
+PERSONS_OUT = "yolox-tiny-persons.int8.onnx"
 
 
 def fetch(url, path):
@@ -87,10 +94,67 @@ def make_dynamic(model):
     return model
 
 
+def fp16_name(name):
+    return name.replace(".int8.onnx", ".onnx").replace(".onnx", ".fp16.onnx")
+
+
+def to_fp16(src, dst, keep_fp32=()):
+    """Float16 copy of a float32 graph; the uint8 input and float32 outputs are kept."""
+    from onnxconverter_common import float16
+
+    m = onnx.load(src)
+    # The converter leaves Cast(to=float) nodes alone. Every graph here has exactly one: the uint8
+    # pixels -> float cast (right after the input, or after an RGBA->RGB Slice/Transpose), whose
+    # consumers become float16. Make it cast straight to float16.
+    pixel_casts = {n.output[0] for n in m.graph.node
+                   if n.op_type == "Cast" and any(x.name == "to" and x.i == TensorProto.FLOAT for x in n.attribute)}
+    assert len(pixel_casts) == 1, f"{src}: expected one uint8 -> float Cast, found {len(pixel_casts)}"
+    m = float16.convert_float_to_float16(m, keep_io_types=True, node_block_list=list(keep_fp32))
+    for n in m.graph.node:
+        if n.op_type == "Cast" and n.output[0] in pixel_casts:
+            next(x for x in n.attribute if x.name == "to").i = TensorProto.FLOAT16
+    del m.graph.value_info[:]  # stale float32 type annotations
+    onnx.checker.check_model(m)
+    onnx.save(m, dst)
+
+
+def export_yolox(cache, fp16):
+    """YOLOX-Tiny (COCO): uint8 RGBA [1, 416, 416, 4] -> `persons` [1, 3549, 6].
+
+    Each row is one anchor point of the 52/26/13 grids (strides 8/16/32, row-major): raw box
+    offsets dx, dy, log w, log h (decoded in pipeline.js), objectness and the person score
+    (both already sigmoid). The 79 other COCO classes are cut off inside the graph.
+    """
+    src = onnx.load(fetch(YOLOX_URL, os.path.join(cache, "yolox_tiny.onnx")))
+    m = rgba_input(src, "images", bgr=True)
+    g = m.graph
+    old = g.output[0].name
+    g.output.remove(g.output[0])
+    g.initializer.extend([numpy_helper.from_array(np.array([0], np.int64), "nh_s0"),
+                          numpy_helper.from_array(np.array([6], np.int64), "nh_s1"),
+                          numpy_helper.from_array(np.array([2], np.int64), "nh_ax")])
+    g.node.append(helper.make_node("Slice", [old, "nh_s0", "nh_s1", "nh_ax"], ["persons"]))
+    g.output.append(helper.make_tensor_value_info("persons", TensorProto.FLOAT, [1, 3549, 6]))
+    for d in g.input[0].type.tensor_type.shape.dim[1:3]:
+        d.ClearField("dim_param")
+        d.dim_value = 416
+    onnx.checker.check_model(m)
+    fp32 = os.path.join(cache, "yolox-tiny-persons.fp32.onnx")
+    onnx.save(m, fp32)
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+    quantize_dynamic(fp32, os.path.join(OUT, PERSONS_OUT), weight_type=QuantType.QUInt8, op_types_to_quantize=["Conv"])
+    if fp16:
+        to_fp16(fp32, os.path.join(OUT, fp16_name(PERSONS_OUT)))
+
+
 def main():
+    global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", default=os.path.join(ROOT, ".model-cache"), help="where downloads are kept")
+    ap.add_argument("--out", default=OUT, help="where the extension's model files are written")
+    ap.add_argument("--fp16", action="store_true", help="also write float16 copies for WebGPU")
     a = ap.parse_args()
+    OUT = os.path.abspath(a.out)
     os.makedirs(OUT, exist_ok=True)
 
     from onnxruntime.quantization import QuantType, quantize_dynamic
@@ -117,6 +181,8 @@ def main():
                 and any(x in inits and (x.startswith("text_") or x.startswith("groups_")) for x in n.input)]
         quantize_dynamic(sim_path, os.path.join(OUT, out_name), weight_type=QuantType.QUInt8,
                          op_types_to_quantize=["MatMul", "Gemm"], nodes_to_exclude=head)
+        if a.fp16:
+            to_fp16(sim_path, os.path.join(OUT, fp16_name(out_name)), keep_fp32=head)
 
     # 2) YuNet: dynamic H/W + RGBA uint8 input (model wants BGR 0..255)
     yunet = onnx.load(fetch(YUNET_URL, os.path.join(a.cache, "face_detection_yunet_2023mar.onnx")))
@@ -143,8 +209,16 @@ def main():
 
     # 4) Marqo NSFW detector -> ONNX with RGBA input, kept in full precision
     subprocess.check_call([sys.executable, os.path.join(HERE, "export_nsfw.py"), os.path.join(OUT, NSFW_OUT)])
+    if a.fp16:
+        to_fp16(os.path.join(OUT, NSFW_OUT), os.path.join(OUT, fp16_name(NSFW_OUT)))
 
-    for f in (*CLIP_MODELS, YUNET_OUT, GENDER_OUT, NSFW_OUT):
+    # 5) YOLOX-Tiny person detector (video bodies) -> RGBA input, person columns only
+    export_yolox(a.cache, a.fp16)
+
+    outputs = [*CLIP_MODELS, YUNET_OUT, GENDER_OUT, NSFW_OUT, PERSONS_OUT]
+    if a.fp16:
+        outputs += [fp16_name(f) for f in (*CLIP_MODELS, NSFW_OUT, PERSONS_OUT)]
+    for f in outputs:
         p = os.path.join(OUT, f)
         print(f"{f:40s} {os.path.getsize(p) / 1e6:6.2f} MB")
 

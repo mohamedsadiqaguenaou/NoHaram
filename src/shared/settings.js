@@ -20,6 +20,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   blurWhileScanning: true,
   /** Keep images blurred when they cannot be downloaded/decoded for scanning. */
   failClosed: true,
+  /**
+   * Videos: check frames ahead of playback from the data the site's player loads, so no frame is
+   * shown before it was checked (frames not checked yet stay blurred).
+   */
+  videoLookahead: true,
   /** Blur radius in CSS pixels (60% of the old 48 px maximum). Not in the popup. */
   blurAmount: 28.8,
   /** Images smaller than this (rendered or natural, either side) are ignored as icons. Not in the popup. */
@@ -28,12 +33,15 @@ export const DEFAULT_SETTINGS = Object.freeze({
   disabledSites: [],
   /** Interface language: 'auto' (browser language), 'en' or 'ar'. */
   language: 'auto',
+  /** Where the models run (Chrome): 'auto' (the GPU if there is a real one, else the CPU), 'gpu' or 'cpu'. */
+  engine: 'auto',
 });
 
 export function normalizeSettings(raw) {
   const s = { ...DEFAULT_SETTINGS, ...(raw || {}) };
   if (!['relaxed', 'balanced', 'strict'].includes(s.sensitivity)) s.sensitivity = DEFAULT_SETTINGS.sensitivity;
   if (!['auto', 'en', 'ar'].includes(s.language)) s.language = DEFAULT_SETTINGS.language;
+  if (!['auto', 'gpu', 'cpu'].includes(s.engine)) s.engine = DEFAULT_SETTINGS.engine;
   s.blurAmount = clampNumber(s.blurAmount, 4, 60, DEFAULT_SETTINGS.blurAmount);
   s.minSize = clampNumber(s.minSize, 16, 256, DEFAULT_SETTINGS.minSize);
   if (!Array.isArray(s.disabledSites)) s.disabledSites = [];

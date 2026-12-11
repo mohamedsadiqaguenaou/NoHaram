@@ -7,10 +7,11 @@
 //            + YuNet faces -> each face: TinyCLIP-39M face prompts + OpenVINO gender net
 //            -> fused into the final { f, m, p }
 //            and/or Marqo's NSFW classifier at 384x384 -> { n }, depending on what the user blurs
+//   Video frames also go through YOLOX-Tiny (person boxes), so whole bodies can be blurred.
 //
 // Every model takes raw RGBA bytes ([1, H, W, 4] uint8) straight from getImageData:
 // normalisation and layout changes live inside the ONNX graphs.
-import { CONFIG, stage2Parts } from '../shared/policy.js';
+import { CONFIG, stage2Parts, videoParts } from '../shared/policy.js';
 
 const SESSION_OPTIONS = {
   executionProviders: ['wasm'],
@@ -30,38 +31,59 @@ const logit = (p) => {
 
 export class Pipeline {
   /**
-   * @param ort       onnxruntime-web module (wasm build)
+   * @param ort       onnxruntime-web module (wasm build, or webgpu build when gpu is set)
    * @param modelUrl  (fileName) => URL of a file in /models
+   * @param gpu       run the models that have a `gpuFile` (float16) on WebGPU; the others,
+   *                  too small to gain from the GPU, stay on WASM
    */
-  static async create(ort, modelUrl) {
+  static async create(ort, modelUrl, { gpu = false } = {}) {
     const m = CONFIG.models;
-    const load = async (file) => {
-      const res = await fetch(modelUrl(file));
-      if (!res.ok) throw new Error(`model ${file}: HTTP ${res.status}`);
-      return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), SESSION_OPTIONS);
+    const load = async ({ file, gpuFile }) => {
+      const onGpu = gpu && !!gpuFile;
+      const name = onGpu ? gpuFile : file;
+      const res = await fetch(modelUrl(name));
+      if (!res.ok) throw new Error(`model ${name}: HTTP ${res.status}`);
+      const options = onGpu ? { ...SESSION_OPTIONS, executionProviders: ['webgpu'] } : SESSION_OPTIONS;
+      return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), options);
     };
     // Sequential creation keeps peak memory low on phones.
-    const stage1 = await load(m.stage1.file);
-    const stage2 = await load(m.stage2.file);
-    const faces = await load(m.faces.file);
-    const gender = await load(m.gender.file);
-    const nsfw = await load(m.nsfw.file);
-    return new Pipeline(ort, stage1, stage2, faces, gender, nsfw);
+    const stage1 = await load(m.stage1);
+    const stage2 = await load(m.stage2);
+    const faces = await load(m.faces);
+    const gender = await load(m.gender);
+    const nsfw = await load(m.nsfw);
+    // The person detector (videos only) loads with the others, and runs once on an empty frame: a
+    // first run on the GPU compiles its shaders, which would otherwise hold up the first video
+    // frame by seconds. Never while another model runs (concurrent loads break the GPU worker).
+    // If it fails, the first video frame tries again.
+    let persons = null;
+    const loadPersons = () => (persons ??= load(m.persons).catch((e) => ((persons = null), Promise.reject(e))));
+    try {
+      const s = m.persons.size;
+      await (await loadPersons()).run({ pixels: new ort.Tensor('uint8', new Uint8Array(s * s * 4), [1, s, s, 4]) });
+    } catch {
+      // loaded on first use instead
+    }
+    return new Pipeline(ort, stage1, stage2, faces, gender, nsfw, loadPersons);
   }
 
-  constructor(ort, stage1, stage2, faces, gender, nsfw) {
+  constructor(ort, stage1, stage2, faces, gender, nsfw, loadPersons) {
     this.ort = ort;
     this.stage1Session = stage1;
     this.stage2Session = stage2;
     this.faces = faces;
     this.gender = gender;
     this.nsfw = nsfw;
+    this.loadPersons = loadPersons;
     this.canvases = new Map(); // persistent OffscreenCanvases, one per size
     this.quality = 'high';
   }
 
-  /** Draw `src` (sx,sy,sw,sh) into (dx,dy,dw,dh) of a cleared cw x ch canvas and return RGBA bytes. */
-  pixels(src, sx, sy, sw, sh, dx, dy, dw, dh, cw, ch) {
+  /**
+   * Draw `src` (sx,sy,sw,sh) into (dx,dy,dw,dh) of a cw x ch canvas and return RGBA bytes. The rest
+   * of the canvas is transparent black, or `fill` (a CSS colour).
+   */
+  pixels(src, sx, sy, sw, sh, dx, dy, dw, dh, cw, ch, fill = null) {
     const key = `${cw}x${ch}`;
     let ctx = this.canvases.get(key);
     if (!ctx) {
@@ -71,6 +93,10 @@ export class Pipeline {
     }
     ctx.imageSmoothingQuality = this.quality;
     ctx.clearRect(0, 0, cw, ch); // transparent black = the zero padding the models expect
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, cw, ch);
+    }
     ctx.drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh);
     const data = ctx.getImageData(0, 0, cw, ch).data;
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -156,6 +182,62 @@ export class Pipeline {
     return nms(dets, c.nmsThreshold);
   }
 
+  /**
+   * YOLOX-Tiny person boxes (bitmap pixels, largest first). The frame is letterboxed into the
+   * top-left of the fixed square input, padded with the grey the model was trained with.
+   */
+  async detectPersons(bmp) {
+    const c = CONFIG.models.persons;
+    const session = await this.loadPersons();
+    const S = c.size;
+    const scale = S / Math.max(bmp.width, bmp.height);
+    const dw = Math.max(1, Math.round(bmp.width * scale));
+    const dh = Math.max(1, Math.round(bmp.height * scale));
+    const px = this.pixels(bmp, 0, 0, bmp.width, bmp.height, 0, 0, dw, dh, S, S, 'rgb(114,114,114)');
+    const out = (await session.run({ pixels: this.tensor(px, S, S) })).persons.data;
+
+    // One row per anchor point of the stride 8, 16 and 32 grids, row-major:
+    // dx, dy, log w, log h (in strides), objectness, P(person).
+    const dets = [];
+    let i = 0;
+    for (const stride of [8, 16, 32]) {
+      const cols = S / stride;
+      for (let row = 0; row < cols; row++) {
+        for (let col = 0; col < cols; col++, i++) {
+          const o = i * 6;
+          const score = out[o + 4] * out[o + 5];
+          if (score < c.scoreThreshold) continue;
+          const cx = (out[o] + col) * stride;
+          const cy = (out[o + 1] + row) * stride;
+          const w = Math.exp(out[o + 2]) * stride;
+          const h = Math.exp(out[o + 3]) * stride;
+          dets.push({ x0: (cx - w / 2) / scale, y0: (cy - h / 2) / scale, x1: (cx + w / 2) / scale, y1: (cy + h / 2) / scale, score });
+        }
+      }
+    }
+    return nms(dets, c.nmsThreshold).sort((a, b) => area(b) - area(a));
+  }
+
+  /**
+   * P(female) for one person: the gender of the face inside its box when there is one, else
+   * TinyCLIP-39M on the person's crop (back views, faces too small).
+   */
+  async personFemale(bmp, d, faces) {
+    const face = faces.find(({ box: f }) => {
+      const cx = (f.x0 + f.x1) / 2;
+      const cy = (f.y0 + f.y1) / 2;
+      return cx > d.x0 && cx < d.x1 && cy > d.y0 && cy < d.y0 + (d.y1 - d.y0) * 0.6;
+    });
+    if (face) return { female: face.female, face };
+    const pad = 0.1 * Math.max(d.x1 - d.x0, d.y1 - d.y0);
+    const x0 = clamp(d.x0 - pad, 0, bmp.width);
+    const y0 = clamp(d.y0 - pad, 0, bmp.height);
+    const x1 = clamp(d.x1 + pad, 0, bmp.width);
+    const y1 = clamp(d.y1 + pad, 0, bmp.height);
+    const s = await this.wholeImage(this.stage2Session, CONFIG.models.stage2.size, bmp, x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+    return { female: s.f + s.m > 0 ? s.f / (s.f + s.m) : 0.5, face: null };
+  }
+
   /** P(female) for one face: TinyCLIP-39M face prompts + OpenVINO gender net, fused in logit space. */
   async faceFemale(bmp, d) {
     const { stage2: clip, gender } = CONFIG.models;
@@ -192,8 +274,11 @@ export class Pipeline {
    * Phase 2 of the cascade (accurate), on the region Stage 1 picked. `need` says which parts to
    * run: the women / men check (whole image + faces; face checks are skipped when the whole-image
    * verdict is already unambiguous) and/or the NSFW check. Returns only the parts that ran.
+   * `video` (a video frame): faces are always checked, people are found by the person detector,
+   * and their boxes are returned as `boxes: [{ kind: 'body' | 'face', x0, y0, x1, y1, score,
+   * female }]`, coordinates as fractions of the frame.
    */
-  async runStage2(bmp, s1, region, { need = { gender: true, nsfw: false }, debug = false, quality = 'high' } = {}) {
+  async runStage2(bmp, s1, region, { need = { gender: true, nsfw: false }, debug = false, quality = 'high', video = false } = {}) {
     this.quality = quality;
     const t0 = performance.now();
     const r = region ?? { x: 0, y: 0, w: bmp.width, h: bmp.height };
@@ -203,18 +288,40 @@ export class Pipeline {
     const img = await this.wholeImage(this.stage2Session, CONFIG.models.stage2.size, bmp, r.x, r.y, r.w, r.h);
     const skip = CONFIG.faceSkip;
     const k = Math.sqrt(Math.max(0, s1.p));
-    const certain = !debug && Math.max(img.f, img.m) * k >= skip.decisive && Math.min(img.f, img.m) * k < skip.other;
+    const certain = !debug && !video && Math.max(img.f, img.m) * k >= skip.decisive && Math.min(img.f, img.m) * k < skip.other;
     let faces = 0;
     const scored = [];
     if (!certain) {
       const dets = await this.detectFaces(bmp);
       faces = dets.length;
       const top = dets
-        .sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0))
-        .slice(0, CONFIG.models.faces.maxFaces);
-      for (const d of top) scored.push({ score: d.score, female: await this.faceFemale(bmp, d) });
+        .sort((a, b) => area(b) - area(a))
+        .slice(0, video ? CONFIG.video.maxFaces : CONFIG.models.faces.maxFaces);
+      for (const d of top) scored.push({ score: d.score, female: await this.faceFemale(bmp, d), box: d });
     }
     const out = { s2: Object.assign(s2, fuse(img, scored, s1)), faces, ms: performance.now() - t0 };
+    if (video) {
+      // Whole bodies: each person's box, with the gender of its face (or of its crop). Faces
+      // outside every person box (close-ups, the detector missed the body) keep their own box.
+      const { width: w, height: h } = bmp;
+      const frac = (b, kind, score, female) => ({
+        kind,
+        x0: clamp(b.x0 / w, 0, 1),
+        y0: clamp(b.y0 / h, 0, 1),
+        x1: clamp(b.x1 / w, 0, 1),
+        y1: clamp(b.y1 / h, 0, 1),
+        score,
+        female,
+      });
+      const used = new Set();
+      out.boxes = [];
+      for (const d of (await this.detectPersons(bmp)).slice(0, CONFIG.video.maxPersons)) {
+        const { female, face } = await this.personFemale(bmp, d, scored);
+        if (face) used.add(face);
+        out.boxes.push(frac(d, 'body', d.score, female));
+      }
+      for (const f of scored) if (!used.has(f)) out.boxes.push(frac(f.box, 'face', f.score, f.female));
+    }
     if (debug) Object.assign(out, { img, faceScores: scored });
     return out;
   }
@@ -226,16 +333,17 @@ export class Pipeline {
    * @param opts.s2      Stage 2 parts already known from the cache (only the missing ones run)
    * @param opts.aspect  width / height of the original image
    * @param opts.debug   always run the women / men check and return per-face scores (calibration only)
+   * @param opts.video   a video frame (see videoParts and runStage2)
    */
-  async analyze(bmp, { sel, s1: known = null, s2: known2 = null, aspect = bmp.width / bmp.height, debug = false, quality = 'high' }) {
+  async analyze(bmp, { sel, s1: known = null, s2: known2 = null, aspect = bmp.width / bmp.height, debug = false, quality = 'high', video = false }) {
     let s1 = known;
     let region = null;
     let ms1 = 0;
     if (!s1) ({ s1, region, ms: ms1 } = await this.runStage1(bmp, { quality }));
     const result = { s1, s2: known2, faces: 0, aspect, ms: { s1: ms1, s2: 0 } };
-    const need = debug ? { gender: true, nsfw: !!sel?.n } : stage2Parts(s1, sel, known2);
+    const need = debug ? { gender: true, nsfw: !!sel?.n } : video ? videoParts(s1, sel) : stage2Parts(s1, sel, known2);
     if (need) {
-      const r2 = await this.runStage2(bmp, s1, region, { need, debug, quality });
+      const r2 = await this.runStage2(bmp, s1, region, { need, debug, quality, video });
       Object.assign(result, r2, { s2: { ...known2, ...r2.s2 }, ms: { s1: ms1, s2: r2.ms } });
     }
     return result;
@@ -274,6 +382,10 @@ function nms(dets, threshold) {
     if (keep.every((k) => iou(k, d) <= threshold)) keep.push(d);
   }
   return keep;
+}
+
+function area(d) {
+  return (d.x1 - d.x0) * (d.y1 - d.y0);
 }
 
 function iou(a, b) {

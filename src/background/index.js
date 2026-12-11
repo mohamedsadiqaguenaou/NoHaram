@@ -58,6 +58,34 @@ api.runtime.onConnect.addListener((port) => {
       } catch {
         // tab closed or navigated away
       }
+    } else if (msg?.t === 'frame') {
+      // One video frame, read from the page. Frames are never cached: each one is different.
+      let res;
+      try {
+        res = (await getExecutor().analyze({ url: '', dataUrl: msg.dataUrl, sel: msg.sel, video: true })) ?? { error: 'no result', code: 'engine' };
+      } catch (err) {
+        res = { error: String(err?.message || err), code: 'engine' };
+      }
+      try {
+        port.postMessage({ t: 'frame-res', id: msg.id, s1: res.s1, s2: res.s2, boxes: res.boxes, skip: res.skip, error: res.error, code: res.code });
+      } catch {
+        // tab closed or navigated away
+      }
+    } else if (msg?.t === 'load-lookahead') {
+      // The page streams video: give its frame the look-ahead (see src/content/lookahead.js).
+      let ok = false;
+      try {
+        const tabId = port.sender?.tab?.id;
+        if (tabId != null) {
+          await api.scripting.executeScript({ target: { tabId, frameIds: [port.sender.frameId ?? 0] }, files: ['lookahead.js'] });
+          ok = true;
+        }
+      } catch {
+        // the frame went away, or the browser refused
+      }
+      try {
+        port.postMessage({ t: 'lookahead-res', id: msg.id, ok });
+      } catch {}
     } else if (msg?.t === 'stats') {
       recordFrameStats(port.sender, msg);
     }
@@ -182,6 +210,8 @@ async function createMenus() {
   const ignore = () => void api.runtime.lastError;
   api.contextMenus.create({ id: 'nh-reveal', title: tr('menuReveal'), contexts: ['image'] }, ignore);
   api.contextMenus.create({ id: 'nh-blur', title: tr('menuBlur'), contexts: ['image'] }, ignore);
+  api.contextMenus.create({ id: 'nh-reveal-video', title: tr('menuRevealVideo'), contexts: ['video'] }, ignore);
+  api.contextMenus.create({ id: 'nh-blur-video', title: tr('menuBlurVideo'), contexts: ['video'] }, ignore);
 }
 
 let menuLanguage = null;
@@ -195,7 +225,8 @@ loadSettings().then((s) => {
 
 api.contextMenus?.onClicked.addListener((info, tab) => {
   if (!tab?.id || !info.srcUrl) return;
-  const t = info.menuItemId === 'nh-reveal' ? 'reveal' : info.menuItemId === 'nh-blur' ? 'block' : null;
+  const id = String(info.menuItemId).replace(/-video$/, '');
+  const t = id === 'nh-reveal' ? 'reveal' : id === 'nh-blur' ? 'block' : null;
   if (!t) return;
   api.tabs.sendMessage(tab.id, { t, src: info.srcUrl }, { frameId: info.frameId ?? 0 }).catch?.(() => {});
 });

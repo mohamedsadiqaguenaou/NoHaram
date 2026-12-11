@@ -42,7 +42,11 @@ function page(v = '') {
     blob: pick('female', 3)[2],
     shadow: pick('male', 2)[1],
     frame: pick('female', 4)[3],
+    svgimage: pick('female', 5)[4],
+    svgimage2: pick('male', 3)[2],
   };
+  // Facebook-style profile picture: an SVG <image> in a circle mask (one static, one added later).
+  const avatar = (f, id = '') => `<svg ${id} width="100" height="100" viewBox="0 0 100 100" data-test="svgimage:${f}" data-kind="${labels[f]}"><mask id="m${id ? 2 : 1}"><circle cx="50" cy="50" r="50" fill="white"/></mask><g mask="url(#m${id ? 2 : 1})"><image href="/img/${encodeURIComponent(f)}" x="0" y="0" width="100" height="100" preserveAspectRatio="xMidYMid slice"/></g></svg>`;
   const q = v ? `?v=${v}` : '';
   // Search-chip style thumbnails: small (40px) but they still show people.
   const chips = [...pick('female', 4), ...pick('male', 4)]
@@ -67,9 +71,11 @@ function page(v = '') {
 <figure><img id="blob" data-test="blob:${special.blob}" data-kind="${labels[special.blob]}" style="width:260px;height:200px"></figure>
 <div id="host" data-test-host="shadow:${special.shadow}" data-kind="${labels[special.shadow]}"></div>
 <iframe src="/frame?f=${encodeURIComponent(special.frame)}" width="300" height="240" data-test="frame:${special.frame}" data-kind="${labels[special.frame]}"></iframe>
+<p>${avatar(special.svgimage)}<span id="later"></span></p>
 <div id="grid">${grid}</div>
 <script>
  setTimeout(() => { const l = document.getElementById('lazy'); l.src = l.dataset.src; }, 300);
+ setTimeout(() => { document.getElementById('later').innerHTML = ${JSON.stringify(avatar(special.svgimage2, 'id="svg2"'))}; }, 400);
  fetch('/img/${encodeURIComponent(special.blob)}').then(r => r.blob()).then(b => { document.getElementById('blob').src = URL.createObjectURL(b); });
  const root = document.getElementById('host').attachShadow({ mode: 'open' });
  root.innerHTML = '<img src="/img/${encodeURIComponent(special.shadow)}" style="width:260px;height:200px">';
@@ -256,7 +262,7 @@ for (const s of final.filter((x) => x.tag !== 'IFRAME')) {
   if (s.state === 'p' || s.state === null) k.pending++;
   if (s.state === 'e') k.failed++;
 }
-const special = final.filter((x) => /^(background|lazy|protected|blob|shadow|in-frame):|^(icon|svg)$/.test(x.test || ''));
+const special = final.filter((x) => /^(background|lazy|protected|blob|shadow|in-frame|svgimage):|^(icon|svg)$/.test(x.test || ''));
 console.log(JSON.stringify({ select: SELECT, passes, accuracy: `${correct}/${scored}`, byKind, special: special.map((s) => `${s.test} -> ${s.state}`), wrong, engine: status?.engine, cached: status?.cached }, null, 2));
 if (logs.length) console.log('--- extension logs ---\n' + logs.slice(0, 40).join('\n'));
 await browser.close();

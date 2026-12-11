@@ -546,6 +546,17 @@ html[dir='rtl'] .toggle-btn.small[aria-checked='true'] .toggle-thumb {
   line-height: 1.3;
 }
 
+.setting-row[hidden] {
+  display: none;
+}
+
+.setting-note {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
 /* Language switch */
 .lang-switcher {
   display: inline-flex;

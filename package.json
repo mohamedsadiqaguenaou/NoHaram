@@ -33,12 +33,14 @@
     "test:e2e": "node test/e2e.mjs",
     "test:lifecycle": "node test/lifecycle.mjs",
     "test:flash": "node test/flash.mjs",
+    "bench": "node test/bench-inference.mjs",
     "models:prepare": "python scripts/models/prepare_models.py",
     "models:evalset": "python scripts/models/make_evalset.py",
     "models:scores": "node test/collect-scores.mjs --images .model-cache/evalset --out .model-cache/scores.json",
     "models:calibrate": "python scripts/models/calibrate.py --scores .model-cache/scores.json --labels .model-cache/evalset/labels.json"
   },
   "dependencies": {
+    "mediabunny": "1.66.6",
     "onnxruntime-web": "^1.30.0"
   },
   "devDependencies": {

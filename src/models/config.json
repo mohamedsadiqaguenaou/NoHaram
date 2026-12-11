@@ -3,10 +3,12 @@
   "models": {
     "stage1": {
       "file": "tinyclip-8m-stage1.int8.onnx",
+      "gpuFile": "tinyclip-8m-stage1.fp16.onnx",
       "size": 160
     },
     "stage2": {
       "file": "tinyclip-39m-stage2.int8.onnx",
+      "gpuFile": "tinyclip-39m-stage2.fp16.onnx",
       "size": 192,
       "faceSize": 112,
       "faceContext": 2.2
@@ -26,8 +28,16 @@
     },
     "nsfw": {
       "file": "marqo-nsfw-384.onnx",
+      "gpuFile": "marqo-nsfw-384.fp16.onnx",
       "size": 384,
       "threshold": 0.5
+    },
+    "persons": {
+      "file": "yolox-tiny-persons.int8.onnx",
+      "gpuFile": "yolox-tiny-persons.fp16.onnx",
+      "size": 416,
+      "scoreThreshold": 0.35,
+      "nmsThreshold": 0.45
     }
   },
   "faceFusion": {
@@ -66,6 +76,12 @@
   "explain": {
     "female": 0.09,
     "male": 0.174
+  },
+  "video": {
+    "maxFaces": 6,
+    "maxPersons": 4,
+    "faceFemale": 0.5,
+    "faceUnsure": 0.2
   },
   "calibration": "scripts/models/calibrate.py on the browser pipeline's own scores for 888 images (130 women-only, 130 men-only, 60 mixed, 130 photos and 438 graphics without people). Balanced = 92% of images with the selected gender blurred."
 }

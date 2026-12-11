@@ -4,22 +4,13 @@
 import { api, contextAlive, IS_MOBILE } from '../shared/browser.js';
 import { BLUR, decide, isIncomplete, selectionOf } from '../shared/policy.js';
 import { DEFAULT_SETTINGS, isSiteDisabled, loadSettings, normalizeSettings, onSettingsChanged } from '../shared/settings.js';
+import { ATTR, BLOCKED, CLEAN, EXPLICIT, FAILED, HOLD, PENDING, REVEALED, SKIPPED } from './states.js';
+import { createVideoFilter } from './video.js';
 
 const INSTANCE_KEY = '__noharam__';
 // After an extension restart the fresh copy of this script runs in a new isolated world: it cannot
 // see the old copy's globals, so it announces itself with this event on the shared DOM.
 const TAKEOVER = 'noharam:takeover';
-
-// Per-element state lives in this attribute so a single stylesheet does all the blurring.
-const ATTR = 'data-nh';
-const PENDING = 'p'; // waiting to be scanned (blurred when "blur while scanning" is on)
-const BLOCKED = 'b'; // blurred
-const CLEAN = 'c';
-const SKIPPED = 's'; // icon, SVG, tiny placeholder...
-const REVEALED = 'r'; // user chose "Show this image"
-const FAILED = 'e'; // could not be downloaded/decoded (blurred when "fail closed" is on)
-// Set on images a previous copy of this script had blurred: they stay blurred until re-checked.
-const HOLD = 'data-nh-hold';
 
 const NEAR_MARGIN = '300px 0px 300px 0px'; // scan just below/above the fold before it scrolls in
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'BR', 'OPTION', 'PATH', 'svg']);
@@ -70,7 +61,10 @@ function start() {
     const selectors = states.map((s) => `[${ATTR}="${s}"]`);
     selectors.push(`[${HOLD}]`);
     // No transition: a site that animates filter changes would otherwise fade the blur in slowly.
-    return `${selectors.join(',')}{filter:blur(${settings.blurAmount}px) !important;transition:none !important;}`;
+    const blur = `${selectors.join(',')}{filter:blur(${settings.blurAmount}px) !important;transition:none !important;}`;
+    // A video that showed nudity is blurred far more heavily, and darkened.
+    const explicit = `[${ATTR}="${EXPLICIT}"]{filter:blur(${Math.min(120, settings.blurAmount * 3)}px) brightness(.5) !important;transition:none !important;}`;
+    return blur + explicit;
   }
 
   function addStyle(root) {
@@ -94,6 +88,31 @@ function start() {
       old.media = 'not all'; // survives that copy rewriting or re-attaching it
       old.textContent = '';
     }
+  }
+
+  const videos = createVideoFilter({
+    post: (msg) => post(msg),
+    canScan: () => active && settingsLoaded && !stopped && !orphaned,
+    active: () => active && !stopped,
+    settings: () => settings,
+    sel: () => sel,
+    statsChanged: () => statsChanged(),
+    ready: () => settingsLoaded && !stopped && !orphaned,
+    loadLookahead,
+  });
+
+  // The video look-ahead (lookahead.js, with its media reader) is only loaded into frames that stream
+  // video: the background injects it on request.
+  let lookaheadLoad = null;
+  const lookaheadWaiters = new Map(); // id -> resolve
+  function loadLookahead() {
+    lookaheadLoad ??= new Promise((resolve) => {
+      const id = ++seq;
+      lookaheadWaiters.set(id, resolve);
+      setTimeout(() => lookaheadWaiters.get(id)?.(false), 20000);
+      post({ t: 'load-lookahead', id });
+    });
+    return lookaheadLoad;
   }
 
   // ------------------------------------------------------------------ element records
@@ -126,7 +145,8 @@ function start() {
   }
 
   function forget(node) {
-    const els = node.tagName === 'IMG' ? [node] : [node, ...node.getElementsByTagName('img')];
+    videos.forget(node);
+    const els = node.tagName === 'IMG' ? [node] : [node, ...node.getElementsByTagName('img'), ...node.getElementsByTagName('svg')];
     for (const el of els) {
       const rec = records.get(el);
       if (!rec || el.isConnected) continue;
@@ -219,16 +239,18 @@ function start() {
     roots.add(root);
     retireForeignStyles(root);
     if (root === document) {
-      mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style'] });
+      mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style', 'href'] });
       docStyle = addStyle(document);
     } else {
-      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style'] });
+      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style', 'href'] });
       addStyle(root);
       // load/error do not cross shadow boundaries
       root.addEventListener('load', onLoad, true);
       root.addEventListener('error', onError, true);
     }
     for (const img of root.querySelectorAll('img')) track(img, 'img');
+    for (const image of root.querySelectorAll('svg image')) checkSvgImage(image);
+    videos.scan(root);
     for (const el of root.querySelectorAll('[style*="background"]')) checkInlineBackground(el);
     bgQueue.push(root);
     scheduleIdle();
@@ -258,14 +280,20 @@ function start() {
         const el = m.target;
         if (el.tagName === 'IMG') checkSoon(el);
         else if (m.attributeName === 'style') checkInlineBackground(el);
+        else if (m.attributeName === 'href' && el instanceof SVGImageElement) checkSvgImage(el);
         continue;
       }
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
         if (n.tagName === 'IMG') {
           checkSoon(n);
+        } else if (n.tagName === 'VIDEO') {
+          videos.track(n);
         } else {
           for (const img of n.getElementsByTagName('img')) checkSoon(img);
+          for (const video of n.getElementsByTagName('video')) videos.track(video);
+          if (n instanceof SVGImageElement) checkSvgImage(n);
+          else for (const image of n.getElementsByTagName('image')) checkSvgImage(image);
           checkInlineBackground(n);
           if (n.firstElementChild) for (const el of n.querySelectorAll('[style*="background"]')) checkInlineBackground(el);
           bgQueue.push(n);
@@ -296,6 +324,23 @@ function start() {
     if (!v || !v.includes('url(') || el === document.documentElement || el === document.body) return;
     const url = cssUrl(v);
     if (url) track(el, 'bg', url);
+  }
+
+  /**
+   * A picture drawn by SVG (<svg><image href>), as Facebook does for profile pictures. Its blur goes
+   * on the outermost <svg>: CSS filters apply to it in every browser (not to SVG children).
+   */
+  function checkSvgImage(image) {
+    if (!(image instanceof SVGImageElement)) return;
+    let svg = image.ownerSVGElement;
+    while (svg?.ownerSVGElement) svg = svg.ownerSVGElement;
+    if (!svg) return;
+    const raw = image.href?.baseVal || image.getAttribute('href') || image.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || '';
+    let url = '';
+    try {
+      url = raw ? new URL(raw, document.baseURI).href : '';
+    } catch {}
+    track(svg, 'svg', url);
   }
 
   // Backgrounds set by stylesheets need getComputedStyle. New elements are walked right before the
@@ -517,6 +562,12 @@ function start() {
   }
 
   function onResponse(msg) {
+    if (msg?.t === 'frame-res') return videos.onResult(msg);
+    if (msg?.t === 'lookahead-res') {
+      const resolve = lookaheadWaiters.get(msg.id);
+      lookaheadWaiters.delete(msg.id);
+      return resolve?.(!!msg.ok);
+    }
     if (msg?.t !== 'res') return;
     const req = requests.get(msg.id);
     if (!req) return;
@@ -662,6 +713,9 @@ function start() {
       if (rec.state === BLOCKED) blurred++;
       if (rec.state === BLOCKED || rec.state === CLEAN || rec.state === REVEALED) scanned++;
     }
+    const v = videos.counts();
+    blurred += v.blurred;
+    scanned += v.scanned;
     const key = `${blurred}/${scanned}`;
     if (key === lastStats) return;
     lastStats = key;
@@ -675,6 +729,7 @@ function start() {
       return;
     }
     if (msg?.t !== 'reveal' && msg?.t !== 'block') return;
+    videos.menu(msg);
     for (const rec of allTracked()) {
       if (rec.url !== msg.src) continue;
       rec.manual = msg.t === 'block';
@@ -690,6 +745,7 @@ function start() {
     if (want === active) return;
     active = want;
     if (active) reapplyAll(false);
+    else videos.refresh(); // take the face boxes down
   }
 
   function reapplyAll(sizeChanged) {
@@ -704,6 +760,7 @@ function start() {
         enqueue(rec);
       }
     }
+    videos.refresh();
     schedulePump();
   }
 
@@ -779,6 +836,7 @@ function start() {
     document.removeEventListener('load', onLoad, true);
     document.removeEventListener('error', onError, true);
     clearTimeout(statsTimer);
+    videos.stop();
     for (const style of styles) style.remove();
     queue.clear();
     requests.clear();
@@ -802,6 +860,7 @@ function start() {
     queue.clear();
     requests.clear();
     waiting.clear();
+    videos.orphan();
     active = true;
     refreshStyles();
   }
@@ -823,6 +882,7 @@ function start() {
       evaluateActive();
       refreshStyles();
       if (active && wasActive) reapplyAll(settings.minSize !== DEFAULT_SETTINGS.minSize);
+      else videos.refresh(); // switches the video look-ahead on or off now that the settings are known
       schedulePump();
     });
   }
