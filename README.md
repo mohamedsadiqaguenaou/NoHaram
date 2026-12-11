@@ -167,6 +167,7 @@ All models are existing, published models, converted to run in the browser. NoHa
 | Face detection | [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), OpenCV Zoo | 0.23 MB | MIT |
 | Face gender (second opinion) | [age-gender-recognition-retail-0013](https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/intel/age-gender-recognition-retail-0013), Intel | 1.4 MB | Apache-2.0 |
 | Nudity / explicit images | [nsfw-image-detection-384](https://huggingface.co/Marqo/nsfw-image-detection-384), Marqo (ViT-Tiny, full precision) | 22.5 MB | Apache-2.0 |
+| People in video frames (whole bodies) | [YOLOX-Tiny](https://github.com/Megvii-BaseDetection/YOLOX), Megvii | 5.2 MB | Apache-2.0 |
 
 The built model files are committed in `src/models/`, so building the extension doesn't need Python. To rebuild them from the original downloads, run `npm run models:prepare`. That needs Python with `torch`, `transformers` (4.x), `timm`, `onnx`, `onnxruntime` and `onnxsim`. The 16-bit copies used on the GPU (`*.fp16.onnx`, Chrome only) come from `npm run models:prepare -- --fp16`, which also needs `onnxconverter-common`. Changes and license texts are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -213,12 +214,13 @@ Measured on an Intel i7-9750H laptop in Chrome, on the CPU:
 
 ## Limitations
 
-- Videos, `<canvas>` drawings and SVG artwork are not filtered.
+- **Videos** are checked about once a second while they play on screen. Only the people of the selected gender are blurred (their whole body, found by a person detector), not the whole video; when the frame matches but no person is found, the whole video is blurred until that changes. While a video's frames show nudity, the whole video is blurred heavily; it is shown again once they no longer do. With **look-ahead** (on by default; *Check videos ahead of playback* in the settings), videos that a site streams to its player, as YouTube and most video sites do, are checked before they are shown: NoHaram reads the frames the player has loaded ahead (usually 10–30 s), checks them in steps, and searches for the exact frame wherever two checks disagree. A moment that has not been checked yet stays blurred, for example the first second or two of a video, or right after seeking. Other videos (a plain video file) are checked about once a second, so a new scene can show for up to about a second before it is blurred. Videos whose frames the page cannot read (from another site without CORS, or DRM-protected) count as "could not be checked". A video waiting to start shows its poster blurred. Right-click a video to show or blur it (some players replace the browser's menu).
+- `<canvas>` drawings and SVG artwork are not filtered.
 - Images smaller than 24 px (icons, emoji) are skipped.
 - The nudity check only looks at pictures where the first stage sees a person, so for example a close-up without an obvious person can be missed.
 - Inference runs on the CPU only. A GPU (WebGPU) path is possible but not built yet.
 - Firefox for Android and Edge Mobile have not been tested on real devices.
-- The extension is about 89 MB unpacked: 75 MB of models and 14 MB for the runtime.
+- The extension is about 94 MB unpacked: 80 MB of models and 14 MB for the runtime.
 
 ## Development
 
@@ -228,6 +230,8 @@ npm run zip                              # build every browser and write store-r
 node test/e2e.mjs --images <dir>         # end-to-end test (add --browser firefox, --select male|both)
 node test/lifecycle.mjs --images <dir>   # extension reloads, worker restarts, frozen tabs, back/forward cache
 node test/flash.mjs --images <dir>       # no picture may ever appear unblurred before its check
+node test/video.mjs --images <dir>       # videos: body boxes, nudity, unreadable videos, source changes
+node test/youtube.mjs                    # video look-ahead on real YouTube videos (needs network)
 node test/audit-sites.mjs --out <dir> <url>...  # scroll real websites and save every image's verdict
 ```
 
@@ -253,5 +257,6 @@ NoHaram is released under the [MIT License](LICENSE). The bundled models, ONNX R
 - [TinyCLIP](https://github.com/microsoft/Cream/tree/main/TinyCLIP) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) by Microsoft
 - [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) by Shiqi Yu and the OpenCV team
 - [OpenVINO Open Model Zoo](https://github.com/openvinotoolkit/open_model_zoo) by Intel
+- [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) by Megvii
 - [Lucide](https://lucide.dev) for the settings icon
 - [Open Images](https://storage.googleapis.com/openimages/web/index.html) and [Wikimedia Commons](https://commons.wikimedia.org) for the evaluation images

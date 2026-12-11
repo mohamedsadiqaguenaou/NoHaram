@@ -53,6 +53,15 @@ function manifest(target) {
         all_frames: true,
         match_about_blank: true,
       },
+      {
+        // Copies the video a page streams to its player, for the look-ahead (src/content/mse-hook.js).
+        matches: ['<all_urls>'],
+        js: ['mse-hook.js'],
+        run_at: 'document_start',
+        all_frames: true,
+        match_about_blank: true,
+        world: 'MAIN',
+      },
     ],
     // WebAssembly needs 'wasm-unsafe-eval' in MV3 extension pages and workers.
     content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
@@ -79,6 +88,8 @@ function entryPoints(target) {
   const e = [
     { in: path.join(SRC, 'background', 'index.js'), out: 'background', format: 'esm' },
     { in: path.join(SRC, 'content', 'index.js'), out: 'content', format: 'iife' },
+    { in: path.join(SRC, 'content', 'mse-hook.js'), out: 'mse-hook', format: 'iife' },
+    { in: path.join(SRC, 'content', 'lookahead.js'), out: 'lookahead', format: 'iife' },
     { in: path.join(SRC, 'engine', 'worker.js'), out: 'engine-worker', format: 'esm' },
     { in: path.join(SRC, 'popup', 'popup.js'), out: 'popup', format: 'esm' },
   ];

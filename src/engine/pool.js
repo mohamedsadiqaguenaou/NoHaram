@@ -5,12 +5,14 @@
 // so pictures without people (most of a page) are released in ~0.1 s even while photos of
 // people are still being examined.
 import { IS_MOBILE } from '../shared/browser.js';
-import { stage2Parts } from '../shared/policy.js';
+import { stage2Parts, videoParts } from '../shared/policy.js';
 import { loadBitmap, SkipImage } from './image-loader.js';
 
 const MAX_PARALLEL_FETCHES = 6;
-const PRIORITY_STAGE1 = 0;
-const PRIORITY_STAGE2 = 1;
+// Video frames first (a playing video waits for them, blurred), then Stage 1, then Stage 2.
+const PRIORITY_VIDEO = 0;
+const PRIORITY_STAGE1 = 1;
+const PRIORITY_STAGE2 = 2;
 const GPU_START_TIMEOUT_MS = 30000; // a GPU worker not ready by then (e.g. hung driver) is dropped
 const GPU_MAX_FAILURES = 3; // consecutive failed jobs (e.g. GPU device lost) before the CPU takes over
 const MAX_START_CRASHES = 3; // crashes while loading before a worker is given up
@@ -162,7 +164,7 @@ export class WorkerPool {
     const url = new URL(workerUrl);
     url.searchParams.set('threads', String(threadsPerWorker(this.size)));
     this.workerUrl = url.href;
-    this.waiters = [[], []]; // per priority
+    this.waiters = [[], [], []]; // per priority
     this.fetching = 0;
     this.fetchWaiters = [];
     this.stats = newTimings();
@@ -253,7 +255,7 @@ export class WorkerPool {
   }
 
   wake() {
-    (this.waiters[PRIORITY_STAGE1].shift() ?? this.waiters[PRIORITY_STAGE2].shift())?.();
+    this.waiters.find((q) => q.length)?.shift()();
   }
 
   async ready() {
@@ -266,9 +268,9 @@ export class WorkerPool {
       // Only loaded workers are in the pool; one that crashed is respawning (not ready): it is
       // used only when no worker is ready.
       const anyReady = this.workers.some((w) => w.isReady);
-      // Stage 2 work waits while Stage 1 work is queued (unless several workers are idle).
-      const stage1Waiting = priority === PRIORITY_STAGE2 && this.waiters[PRIORITY_STAGE1].length > 0;
-      const free = stage1Waiting ? null : this.workers.find((w) => !w.busy && !w.retired && (w.isReady || !anyReady));
+      // Work waits while more urgent work is queued.
+      const urgentWaiting = this.waiters.slice(0, priority).some((q) => q.length > 0);
+      const free = urgentWaiting ? null : this.workers.find((w) => !w.busy && !w.retired && (w.isReady || !anyReady));
       if (free) {
         free.busy = true;
         try {
@@ -323,7 +325,10 @@ export class WorkerPool {
   }
 
 
-  /** job: { url, dataUrl?, w?, h?, sel, s1?, s2? } -> { s1, s2, faces, aspect, ms } | { skip } | { error, code } */
+  /**
+   * job: { url, dataUrl?, w?, h?, sel, s1?, s2?, video? } -> { s1, s2, faces, aspect, ms, boxes? } | { skip } | { error, code }
+   * `video`: the job is one video frame (see policy.videoParts); face boxes come back in `boxes`.
+   */
   async analyze(job) {
     const t0 = performance.now();
     let img;
@@ -344,20 +349,22 @@ export class WorkerPool {
         // Stage 1 gets a copy: the original stays here in case Stage 2 needs it.
         const copy = await createImageBitmap(bitmap);
         const tq = performance.now();
-        const r1 = await this.runOn(PRIORITY_STAGE1, { phase: 'stage1', bitmap: copy }, [copy]);
+        const r1 = await this.runOn(job.video ? PRIORITY_VIDEO : PRIORITY_STAGE1, { phase: 'stage1', bitmap: copy }, [copy]);
         result.ms.queue += performance.now() - tq - r1.ms;
         result.s1 = r1.s1;
         result.ms.s1 = r1.ms;
         region = r1.region;
       }
-      const need = stage2Parts(result.s1, job.sel, result.s2);
+      const video = !!job.video;
+      const need = video ? videoParts(result.s1, job.sel) : stage2Parts(result.s1, job.sel, result.s2);
       if (need) {
         const tq = performance.now();
-        const r2 = await this.runOn(PRIORITY_STAGE2, { phase: 'stage2', bitmap, s1: result.s1, region, opts: { need } }, [bitmap]);
+        const r2 = await this.runOn(video ? PRIORITY_VIDEO : PRIORITY_STAGE2, { phase: 'stage2', bitmap, s1: result.s1, region, opts: { need, video } }, [bitmap]);
         bitmap = null; // transferred
         result.ms.queue += performance.now() - tq - r2.ms;
         result.s2 = { ...result.s2, ...r2.s2 };
         result.faces = r2.faces;
+        if (r2.boxes) result.boxes = r2.boxes;
         result.ms.s2 = r2.ms;
       }
       recordTimings(this.stats, result);

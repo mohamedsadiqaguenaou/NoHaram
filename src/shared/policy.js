@@ -66,3 +66,43 @@ export function decide(result, sel) {
 export function isIncomplete(result, sel) {
   return !!result?.s1 && !!stage2Parts(result.s1, sel, result.s2);
 }
+
+/**
+ * Stage 2 parts for one video frame. Unlike pictures, the nudity check runs on every frame,
+ * whether or not Stage 1 sees a person: one explicit frame blurs the whole video.
+ */
+export function videoParts(s1, sel) {
+  const gender = (sel.f || sel.m) && s1.p >= CONFIG.cascade.reject;
+  const nsfw = sel.n;
+  return gender || nsfw ? { gender, nsfw } : null;
+}
+
+/**
+ * Decision for one video frame: { nudity, boxes, whole }.
+ *   nudity  the whole video is blurred heavily while frames show nudity
+ *   boxes   people (bodies, or faces outside any body) of a selected gender ({ kind, x0, y0, x1,
+ *           y1 } as fractions of the frame): only these areas are blurred
+ *   whole   the frame matches but no box explains it (the detectors missed the person): the whole
+ *           video is blurred until a later frame no longer matches
+ */
+export function decideFrame(result, sel) {
+  const none = { nudity: false, boxes: [], whole: false };
+  const s = result?.s2;
+  if (!s) return none;
+  if (sel.n && s.n >= CONFIG.models.nsfw.threshold) return { ...none, nudity: true };
+  if (!sel.f && !sel.m) return none;
+  const v = CONFIG.video;
+  const boxes = (result.boxes ?? []).filter(({ female }) => {
+    if (sel.u && Math.abs(female - 0.5) < v.faceUnsure) return true;
+    return (sel.f && female >= v.faceFemale) || (sel.m && female < v.faceFemale);
+  });
+  // The frame's own scores say a selected gender is there, but no box covers it. When nobody was
+  // found, the picture rules decide alone. When the detectors found people and judged them all to
+  // be the other gender, they explain the frame, unless its scores lean to the selected gender
+  // (someone the detectors missed).
+  if (boxes.length) return { ...none, boxes };
+  if (!result.boxes?.length) return { ...none, whole: decide({ s1: result.s1, s2: { ...s, n: undefined } }, { ...sel, n: false }) === BLUR };
+  const t = CONFIG.sensitivity[sel.level] ?? CONFIG.sensitivity.balanced;
+  const leans = (sel.f && s.f >= t.female && s.f > s.m) || (sel.m && s.m >= t.male && s.m > s.f);
+  return { ...none, whole: leans };
+}

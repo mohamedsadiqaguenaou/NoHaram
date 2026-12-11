@@ -40,6 +40,7 @@
     "models:calibrate": "python scripts/models/calibrate.py --scores .model-cache/scores.json --labels .model-cache/evalset/labels.json"
   },
   "dependencies": {
+    "mediabunny": "1.66.6",
     "onnxruntime-web": "^1.30.0"
   },
   "devDependencies": {

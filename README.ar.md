@@ -179,6 +179,7 @@ flowchart LR
 | كشف الوجوه | [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)، ‏OpenCV Zoo | 0.23 ميغابايت | MIT |
 | جنس الوجه (رأي ثانٍ) | [age-gender-recognition-retail-0013](https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/intel/age-gender-recognition-retail-0013)، ‏Intel | 1.4 ميغابايت | Apache-2.0 |
 | العُري والصور الفاضحة | [nsfw-image-detection-384](https://huggingface.co/Marqo/nsfw-image-detection-384)، ‏Marqo ‏(ViT-Tiny، بدقة كاملة) | 22.5 ميغابايت | Apache-2.0 |
+| الأشخاص في لقطات الفيديو (الجسم كاملًا) | [YOLOX-Tiny](https://github.com/Megvii-BaseDetection/YOLOX)، ‏Megvii | 5.2 ميغابايت | Apache-2.0 |
 
 ملفات النماذج المبنية محفوظة في `src/models/`، لذلك لا يحتاج بناء الإضافة إلى Python. ولإعادة بنائها من الملفات الأصلية، شغّل `npm run models:prepare`، ويتطلب ذلك Python مع `torch` و`transformers` (الإصدار 4.x) و`timm` و`onnx` و`onnxruntime` و`onnxsim`. أما النسخ بدقة 16 بت المستخدمة على بطاقة الرسوميات (`*.fp16.onnx`، في Chrome فقط) فتُبنى بالأمر `npm run models:prepare -- --fp16`، ويتطلب أيضاً `onnxconverter-common`. التغييرات ونصوص الرخص مذكورة في [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -225,12 +226,13 @@ flowchart LR
 
 ## القيود
 
-- لا تُفلتر مقاطع الفيديو ولا رسومات `<canvas>` ولا رسومات SVG.
+- **مقاطع الفيديو** تُفحص مرة في الثانية تقريبًا أثناء تشغيلها على الشاشة. يُطمس أشخاص الجنس المختار فقط (أجسامهم كاملة، يحددها كاشف للأشخاص)، لا الفيديو كله؛ وإذا طابقت اللقطة دون العثور على أي شخص يُطمس الفيديو كله حتى يتغير المشهد. ما دامت لقطات الفيديو تُظهر عُريًا يُطمس الفيديو كله بشدة، ثم يعود ظاهرًا حين يزول العُري. مع **الفحص المسبق** (مفعّل افتراضيًا؛ *افحص الفيديو قبل عرضه* في الإعدادات) تُفحص مقاطع الفيديو التي يبثها الموقع إلى مشغّله، كما يفعل يوتيوب ومعظم مواقع الفيديو، قبل عرضها: يقرأ NoHaram اللقطات التي حمّلها المشغّل مسبقًا (عادةً 10–30 ثانية)، ويفحصها على خطوات، ويبحث عن اللقطة الدقيقة حيث يختلف فحصان. اللحظة التي لم تُفحص بعد تبقى مطموسة، مثل أول ثانية أو ثانيتين من الفيديو أو بعد القفز داخله مباشرة. أما مقاطع الفيديو الأخرى (ملف فيديو عادي) فتُفحص مرة في الثانية تقريبًا، فقد يظهر مشهد جديد نحو ثانية قبل طمسه. الفيديو الذي لا تستطيع الصفحة قراءة لقطاته (من موقع آخر دون CORS، أو محمي بـ DRM) يُعامل كأنه "تعذّر فحصه". الفيديو الذي لم يبدأ بعد تظهر صورته الافتتاحية مطموسة. انقر بزر الفأرة الأيمن على الفيديو لإظهاره أو طمسه (بعض المشغلات تستبدل قائمة المتصفح).
+- لا تُفلتر رسومات `<canvas>` ولا رسومات SVG.
 - تُتجاهَل الصور الأصغر من 24 بكسل (الأيقونات والرموز التعبيرية).
 - لا يفحص كاشف العُري إلا الصور التي ترى فيها المرحلة الأولى شخصاً، لذلك قد تفوته مثلاً صورة مقرّبة لا يظهر فيها شخص بوضوح.
 - يعمل التحليل على المعالج المركزي فقط. تشغيله على معالج الرسوميات (WebGPU) ممكن، لكنه لم يُبنَ بعد.
 - لم يُختبر Firefox لأندرويد وEdge للجوال على أجهزة حقيقية.
-- حجم الإضافة نحو 89 ميغابايت بعد فكّ الضغط: 75 ميغابايت للنماذج و14 ميغابايت لمحرك التشغيل.
+- حجم الإضافة نحو 94 ميغابايت بعد فكّ الضغط: 80 ميغابايت للنماذج و14 ميغابايت لمحرك التشغيل.
 
 ## التطوير
 
@@ -273,6 +275,7 @@ npm run models:calibrate -- --write
 - ‏[TinyCLIP](https://github.com/microsoft/Cream/tree/main/TinyCLIP) و[ONNX Runtime](https://github.com/microsoft/onnxruntime) من Microsoft
 - ‏[YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) من Shiqi Yu وفريق OpenCV
 - ‏[OpenVINO Open Model Zoo](https://github.com/openvinotoolkit/open_model_zoo) من Intel
+- ‏[YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) من Megvii
 - ‏[Lucide](https://lucide.dev) لأيقونة الإعدادات
 - ‏[Open Images](https://storage.googleapis.com/openimages/web/index.html) و[Wikimedia Commons](https://commons.wikimedia.org) لصور التقييم
 

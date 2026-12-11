@@ -20,6 +20,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   blurWhileScanning: true,
   /** Keep images blurred when they cannot be downloaded/decoded for scanning. */
   failClosed: true,
+  /**
+   * Videos: check frames ahead of playback from the data the site's player loads, so no frame is
+   * shown before it was checked (frames not checked yet stay blurred).
+   */
+  videoLookahead: true,
   /** Blur radius in CSS pixels (60% of the old 48 px maximum). Not in the popup. */
   blurAmount: 28.8,
   /** Images smaller than this (rendered or natural, either side) are ignored as icons. Not in the popup. */

@@ -141,7 +141,7 @@ class InlineExecutor {
     const run = this.chain.then(async () => {
       try {
         const pipeline = await this.pipeline();
-        const result = await pipeline.analyze(img.bitmap, { sel: job.sel, s1: job.s1 ?? null, s2: job.s2 ?? null, aspect: img.w / img.h });
+        const result = await pipeline.analyze(img.bitmap, { sel: job.sel, s1: job.s1 ?? null, s2: job.s2 ?? null, aspect: img.w / img.h, video: !!job.video });
         recordTimings(this.stats, result);
         return result;
       } catch (err) {

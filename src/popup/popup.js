@@ -83,6 +83,7 @@ function render() {
   setChecked($('blurWhileScanning'), settings.blurWhileScanning);
   setChecked($('blurUnknown'), settings.blurUnknown);
   setChecked($('failClosed'), settings.failClosed);
+  setChecked($('videoLookahead'), settings.videoLookahead);
   for (const b of $('langSwitcher').querySelectorAll('button')) b.classList.toggle('active', b.dataset.lang === lang);
   for (const b of $('engineSwitcher').querySelectorAll('button')) {
     b.classList.toggle('active', b.dataset.engine === settings.engine);
@@ -127,6 +128,7 @@ function bind() {
   toggleSetting('blurWhileScanning');
   toggleSetting('blurUnknown');
   toggleSetting('failClosed');
+  toggleSetting('videoLookahead');
 
   for (const b of $('sensitivity').querySelectorAll('[data-value]')) {
     b.addEventListener('click', () => update({ sensitivity: b.dataset.value }));

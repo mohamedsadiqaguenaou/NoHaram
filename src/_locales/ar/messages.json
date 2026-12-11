@@ -32,6 +32,7 @@
   "blurWhileScanning": {"message": "احجب الصور حتى يتم فحصها"},
   "blurUnknown": {"message": "احجب الأشخاص غير واضحي الجنس"},
   "failClosed": {"message": "أبقِ الصور محجوبة إذا تعذّر فحصها"},
+  "videoLookahead": {"message": "افحص الفيديو قبل عرضه"},
   "engine": {"message": "تشغيل الفحص على"},
   "engineAuto": {"message": "تلقائي"},
   "engineOnGpu": {"message": "يعمل الآن على بطاقة الرسوميات (GPU)"},
@@ -41,5 +42,7 @@
   "engineStarting": {"message": "جارٍ التشغيل…"},
   "language": {"message": "اللغة"},
   "menuReveal": {"message": "NoHaram: أظهر هذه الصورة"},
-  "menuBlur": {"message": "NoHaram: احجب هذه الصورة"}
+  "menuBlur": {"message": "NoHaram: احجب هذه الصورة"},
+  "menuRevealVideo": {"message": "NoHaram: أظهر هذا الفيديو"},
+  "menuBlurVideo": {"message": "NoHaram: احجب هذا الفيديو"}
 }
